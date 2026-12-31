@@ -88,7 +88,7 @@ exec /bin/busybox sh
 if [ -d "./" ]
 then
   echo "creating $2 from $1"
-  (cd "$1"; find . | cpio -o -H newc | gzip) > "../riley-build-261230.cpio.gz"
+  (cd "./"; find . | cpio -o -H newc | gzip) > "../riley-build-261230.cpio.gz"
 else
   echo "First argument must be a directory"
   exit 1
@@ -97,11 +97,11 @@ fi
 
 ## 第二次開機
 ```
-qemu-system-x86_64 \ 
+qemu-system-x86_64 \
 -kernel kernel/boot/vmlinuz-6.8.0-163-generic \
 -m 512 \
 -nographic \
--append console=ttyS0
+-append console=ttyS0 \
 -initrd riley-build-261230.cpio.gz
 ```
 
@@ -165,3 +165,14 @@ exit init shell 以後 kernel panic `Attempted to kill init!`
 [    5.486845] ---[ end Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000000 ]---
 
 ```
+## Question
+1. 為什麼要在 QEMU 裡練習
+2. /dev/kvm 為什麼 NO_PERMISSION
+3. busybox 是什麼？
+4. 為什麼要有 bin、proc、sys、dev？
+5. 怎麼看是不是 statically linked？和 dynamic 差在哪？可以加上你答對的那題：為什麼只複製 /bin/ls 不能執行。
+6. init 第一版寫錯的地方，例如 /bin/busybox/sh、proc 掛到 /
+7. 最後一行為什麼是 exec /bin/busybox sh，不是 /bin/busybox exec sh？exec 做了什麼？
+8. cpio -i 是打包嗎？和 -o、-t 差在哪？
+9. zcat … | cpio -t 的功用是什麼？
+
