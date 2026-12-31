@@ -1,38 +1,17 @@
-# Qemu 開啟小 Linux by 自己寫的 `init`
+再看一次這版
 
-```
-@chinyakao ➜ ~/week0 $ tree
-.
-├── kernel
-│   ├── boot
-│   │   └── vmlinuz-6.8.0-163-generic
-│   └── usr
-│       └── share
-│           └── doc
-│               └── linux-image-6.8.0-163-generic
-│                   ├── changelog.Debian.gz
-│                   └── copyright
-├── linux-image-6.8.0-163-generic_6.8.0-163.163_amd64.deb
-├── riley-build-261230.cpio.gz
-└── rootfs
-    ├── bin
-    │   └── busybox
-    ├── dev
-    ├── init
-    ├── proc
-    └── sys
+# QEMU 開啟小 Linux by 自己寫的 `init`
 
-12 directories, 7 files
-```
-
-## Prerequest
+## Prerequisites
 ```
 # install package
 sudo apt update
 sudo apt install -y qemu-system-x86 busybox-static cpio
+
 # check version
 qemu-system-x86_64 --version
 ls -l /dev/kvm
+
 # Download and extract kernel deb
 apt download $(apt-cache depends linux-image-virtual | awk '/Depends: linux-image-[0-9]/{print $2}')
 dpkg -x linux-image-6.8.0-163-generic_6.8.0-163.163_amd64.deb kernel
@@ -46,9 +25,11 @@ qemu-system-x86_64 \
 -nographic \
 -append console=ttyS0
 ```
+- `-kernel`: 要開哪個 kernel 檔案
+- `-m 512`: 記憶體大小 (MB)
+- `-nographic`: 不開視窗, 改用終端機
+- `-append "..."`: 傳給 kernel 的參數
 
-Kernel Panic 
-因為 `VFS: Unable to mount root fs` 沒有給他可以執行的空間
 ```
 [    3.158854] Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0)
 [    3.160008] CPU: 0 PID: 1 Comm: swapper/0 Not tainted 6.8.0-163-generic #163-Ubuntu
@@ -73,8 +54,66 @@ Kernel Panic
 [    3.170237] Kernel Offset: 0xa00000 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbf)
 [    3.171251] ---[ end Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0) ]---
 ```
-## 寫了 init 定義 mount 資料夾和給執行 shell 的檔案和空間
-``` init
+
+**它為什麼 panic:** 往上找, 應該有一行類似 `VFS: Unable to mount root fs`
+
+kernel 已經跑起來了, 但找不到根檔案系統, 也就沒有第一個程式 (PID 1) 可以執行
+
+<img width="1094" height="961" alt="第一次開機的 kernel panic" src="https://github.com/user-attachments/assets/404d81a9-43af-459f-98a0-c168d5463b39" />
+
+## 做一個最小的 initramfs, 開機進入 shell
+
+initramfs 是一包檔案, kernel 開機時會把它解到記憶體, 再執行裡面的 `/init`
+
+**完成標準:** 出現 shell 提示符號, 並且 `busybox uname -r` 印出 `6.8.0-163-generic`
+
+### 1. 在 `~/week0` 建一個 `rootfs` 資料夾, 裡面要有 `bin`, `proc`, `sys`, `dev`
+```
+...
+└── rootfs
+    ├── bin
+    ├── dev
+    ├── proc
+    └── sys
+```
+
+**為什麼要這四個資料夾?**
+
+- `bin`: 放執行檔, e.g., `busybox`
+- `proc`: 顯示行程和 kernel 狀態, `ps`, `lsmod` 會讀這裡
+- `sys`: 顯示裝置, driver 和 module, e.g., `/sys/module`
+- `dev`: 裝置檔案, 例如序列埠 `/dev/ttyS0`
+
+`bin` 裡是真的檔案. 另外三個一開始是空的, 只是掛載點, 內容由 kernel 在 `mount` 之後即時產生, 所以資料夾要先存在
+
+### 2. 把 `busybox` 複製到 `rootfs/bin`, 用 `which busybox` 找位置, 再用 `file` 確認它是 statically linked
+```
+...
+└── rootfs
+    ├── bin
+    │   └── busybox
+    ├── dev
+    ├── proc
+    └── sys
+```
+
+**busybox 是什麼?**
+
+它把 `sh`, `ls`, `mount`, `cat` 等很多常用指令的精簡版, 全部裝進一個執行檔. 虛擬機裡目前什麼都沒有, 連 `ls` 都沒有, 所以放這一個檔案就有整套基本工具. 用法是 `busybox ls`, `busybox mount`
+
+**static 和 dynamic 差在哪?**
+
+程式會用到共用的函式庫, 例如 libc 提供的 `printf`
+- **dynamic**: 程式裡沒有函式庫, 執行時才去系統找 `.so` 檔. 檔案小, 但換到沒有那些 `.so` 的地方就跑不起來
+- **static**: 需要的函式庫都包在執行檔裡, 單獨一個檔案就能跑
+- `file` 會直接寫出 `statically linked` 或 `dynamically linked`, e.g., `file -L $(which busybox)`, `file -L /bin/ls`
+- `ldd` 會列出需要哪些 `.so`, e.g., `ldd $(which busybox)`, `ldd /bin/ls`
+- 如果只把 `/bin/ls` 複製到 `rootfs/bin`, 在虛擬機裡能執行嗎? 為什麼?
+  - *Ans:* 不行, 因為這樣 QEMU 開機時找不到 dynamic 的 `.so` 檔, 無法執行. 這時的錯誤訊息常常是 `ls: not found`, 看起來像檔案不存在, 其實缺的是負責載入 `.so` 的程式 `ld-linux`, 它本身也沒被放進去
+
+### 3. 自己寫 `rootfs/init`, 這是一個 shell script, 要做三件事
+
+```sh
 #! /bin/busybox sh
 
 /bin/busybox mount -t proc proc /proc
@@ -83,19 +122,41 @@ Kernel Panic
 
 exec /bin/busybox sh
 ```
-在 rootfs 底下打包
+
+1. 第一行指定用哪個 shell 執行. Note: 虛擬機裡只有自己放進去的檔案
+   - 我自己第一版寫錯成 `/bin/busybox/sh`, 這樣的意思是"`busybox` 資料夾裡的 `sh`"
+   - 但 `busybox` 是一個檔案, `sh` 應該是傳給它的參數
+   - 可以參考 Python 腳本常見的寫法 `#!/usr/bin/env python3`, 看它怎麼分開"程式"和"參數"
+2. 掛載 `proc`, `sysfs`, `devtmpfs`
+   - `-t 類型` 後面要有兩個東西, 先是名稱, 再是掛載點
+   - 以另一種檔案系統為例: `mount -t tmpfs tmpfs /tmp`, 第一個 `tmpfs` 是類型, 第二個是名稱. 這類檔案系統沒有對應的硬碟, 所以名稱通常直接寫成和類型一樣
+3. 最後啟動一個 shell, 而且 `/init` 不能結束, 因為 PID 1 一結束, kernel 就會再 panic
+   - `exec /bin/busybox sh`: `exec 完整的指令`, 意思是"目前的 shell, 請把自己換成後面這個程式"
+
+**為什麼要用 `exec`?**
+- 不加 `exec`: `/init` (PID 1) 另外開一個子行程跑 shell, 自己在旁邊等. shell 一離開, 腳本就跑完, PID 1 也跟著結束
+- 加 `exec`: 不開新行程, PID 1 直接變成那個 shell, PID 還是 1
+
+所以兩種寫法其實都能進到 shell, 但加 `exec` 少一個多餘的行程, shell 自己就是 PID 1. 不過兩種情況下, 在 shell 裡打 `exit` 都會讓 PID 1 結束, 造成 kernel panic. 這是正常的, 開機成功後可以故意試一次
+
+**開機時依序發生的事:**
+1. kernel 執行 `/init`, 它成為 PID 1
+2. kernel 看到第一行 `#! /bin/busybox sh`, 所以 PID 1 實際上是一個 busybox shell, 正在逐行讀此的腳本
+3. 這個 shell 執行三行 `mount`. 每一行都會開一個子行程, 做完就結束, 再回到 PID 1
+4. 讀到 `exec /bin/busybox sh`, PID 1 不開子行程, 而是把自己換成一個新的 shell. 新的 shell 沒有腳本要讀, 所以會等從鍵盤輸入
+
+### 4. 給 `init` 執行權限, 再打包成 `.cpio.gz`
+
+做法在 [kernel 的 initramfs 文件](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html), 搜尋 `newc`
+
+在 `rootfs` 底下打包
+
+Note: `init` 要有執行權限, `chmod +x init`
 ```
-if [ -d "./" ]
-then
-  echo "creating $2 from $1"
-  (cd "./"; find . | cpio -o -H newc | gzip) > "../riley-build-261230.cpio.gz"
-else
-  echo "First argument must be a directory"
-  exit 1
-fi
+find . | cpio -o -H newc | gzip > "../riley-build-261230.cpio.gz"
 ```
 
-## 第二次開機
+### 5. 在剛才的 QEMU 指令加上 `-initrd`, 指向打包好的檔案
 ```
 qemu-system-x86_64 \
 -kernel kernel/boot/vmlinuz-6.8.0-163-generic \
@@ -105,7 +166,7 @@ qemu-system-x86_64 \
 -initrd riley-build-261230.cpio.gz
 ```
 
-成功
+## 第二次開機成功
 ```
 [    3.426212] Freeing unused kernel image (rodata/data gap) memory: 1908K
 [    3.727608] x86/mm: Checked W+X mappings: passed, no W+X pages found.
@@ -119,7 +180,9 @@ sh: can't access tty; job control turned off
 ~ #
 ```
 
-exit init shell 以後 kernel panic `Attempted to kill init!`
+<img width="1189" height="983" alt="成功開機進入 BusyBox shell" src="https://github.com/user-attachments/assets/4454ce8e-f452-4e3d-9043-21efd4797464" />
+
+## `exit` init shell 以後 kernel panic `Attempted to kill init!`
 ```
 ~ # exit
 [    5.459262] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000000
@@ -163,16 +226,75 @@ exit init shell 以後 kernel panic `Attempted to kill init!`
 [    5.481708]  </TASK>
 [    5.483128] Kernel Offset: 0x4e00000 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbfffffff)
 [    5.486845] ---[ end Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000000 ]---
-
 ```
-## Question
-1. 為什麼要在 QEMU 裡練習
-2. /dev/kvm 為什麼 NO_PERMISSION
-3. busybox 是什麼？
-4. 為什麼要有 bin、proc、sys、dev？
-5. 怎麼看是不是 statically linked？和 dynamic 差在哪？可以加上你答對的那題：為什麼只複製 /bin/ls 不能執行。
-6. init 第一版寫錯的地方，例如 /bin/busybox/sh、proc 掛到 /
-7. 最後一行為什麼是 exec /bin/busybox sh，不是 /bin/busybox exec sh？exec 做了什麼？
-8. cpio -i 是打包嗎？和 -o、-t 差在哪？
-9. zcat … | cpio -t 的功用是什麼？
 
+## `boot.sh` 給 Codespace 一個開機鍵的概念
+Note: 執行前 `~/week0` 裡需要 `kernel` 和 `rootfs`, 而且它打包的是 `~/week0/rootfs/init`
+```
+@chinyakao ➜ ~/week0 $ tree
+.
+├── kernel
+│   ├── boot
+│   │   └── vmlinuz-6.8.0-163-generic
+│   └── usr
+│       └── share
+│           └── doc
+│               └── linux-image-6.8.0-163-generic
+│                   ├── changelog.Debian.gz
+│                   └── copyright
+├── linux-image-6.8.0-163-generic_6.8.0-163.163_amd64.deb
+├── riley-build-261230.cpio.gz
+└── rootfs
+    ├── bin
+    │   └── busybox
+    ├── dev
+    ├── init
+    ├── proc
+    └── sys
+
+12 directories, 7 files
+```
+當執行 `./boot.sh` 可以用 QEMU 開啟剛剛 build 的小 Linux
+1. 在 Codespace 執行, 所以 `#! /bin/bash`
+2. 開機鍵每次都會重新打包一次 `init`, 這樣每一次有更動 `init` 的時候, 會自動跟到最新 `(find . | cpio -o -H newc | gzip) > "../riley-build-261230.cpio.gz"`
+3. 當找不到 kernel file 的時候, 會有 error msg 提示
+4. QEMU 開機
+
+```bash
+#! /bin/bash
+
+cd ~/week0/rootfs
+
+(find . | cpio -o -H newc | gzip) > "../riley-build-261230.cpio.gz"
+
+cd ../
+
+if [ ! -f "./kernel/boot/vmlinuz-6.8.0-163-generic" ]
+then
+    echo "Cannot find kernel file vmlinuz. Please download the vmlinuz."
+    exit 1
+fi
+
+qemu-system-x86_64 -kernel kernel/boot/vmlinuz-6.8.0-163-generic -m 512 -nographic -append console=ttyS0 -initrd riley-build-261230.cpio.gz
+```
+
+## Question
+
+### 1. 為什麼要在 QEMU 裡練習?
+
+因為 kernel module 會直接影響現在正在用的電腦. 畢竟是練習用的, 可能會有很多問題, 需要停用或修改, 這樣會直接影響到現在使用的電腦, 我們至少要模擬過結果
+
+### 2. `/dev/kvm` 為什麼 `NO_PERMISSION`?
+
+`crw-rw---- 1 root 109`, 意思是只有 `root` 和群組 `109` 可以讀寫 `/dev/kvm`, 而帳號 `codespace` 兩個都不是
+
+### 3. `cpio -i` 是打包嗎? 和 `-o`, `-t` 差在哪?
+- `cpio -i`: in, 從封存檔取出檔案 (解開)
+- `cpio -o`: out, 把檔案寫成封存檔 (打包)
+- `cpio -t`: table, 只列出內容, 不解開
+
+### 4. `zcat <xxxx.cpio.gz> | cpio -t` 的功用是什麼?
+只看封存檔裡有什麼, 不真的解開
+- `zcat`: 解壓縮, 把結果送到畫面, 不改動原檔
+- (補充) `gzip`: 壓縮
+- - `cpio -t`: table, 只列出內容, 不解開
