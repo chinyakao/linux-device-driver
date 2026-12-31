@@ -1,5 +1,3 @@
-再看一次這版
-
 # QEMU 開啟小 Linux by 自己寫的 `init`
 
 ## Prerequisites
